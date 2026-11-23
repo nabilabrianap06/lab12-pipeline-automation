@@ -3,12 +3,13 @@ Lab 12 - Data Pipeline Automation
 =================================
 The Practice 10 script, split into tasks and run by Airflow on a schedule.
 
-    check_source_files >> extract_load >> dbt_run >> dbt_test >> report
+    check_source_files >> extract_load >> dbt_run >> dbt_test >> report >> export_monthly_revenue
 
   E + L : scripts/extract_load.py   (CSV  -> DuckDB raw.*)
   T     : dbt run                   (raw  -> staging.* -> dw.* star schema)
   QC    : dbt test                  (replaces the hand-written qc = {...} checks)
   Report: print the monthly revenue table into the task log
+  Export: save the monthly revenue mart as a CSV
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import os
 import sys
 from datetime import timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pendulum
 from airflow.providers.standard.operators.bash import BashOperator
@@ -24,7 +26,7 @@ from airflow.sdk import dag, task
 LAB_HOME = Path(os.environ.get("LAB_HOME", Path(__file__).resolve().parents[1]))
 RAW_DIR = LAB_HOME / "data" / "raw"
 DBT_DIR = LAB_HOME / "dbt"
-DB_PATH = LAB_HOME / "warehouse" / "retail.duckdb"
+DB_PATH = Path(os.environ.get("DUCKDB_PATH", LAB_HOME / "warehouse" / "retail.duckdb"))
 
 sys.path.insert(0, str(LAB_HOME / "scripts"))  # so we can import extract_load.py
 
@@ -41,6 +43,7 @@ default_args = {
     schedule="@daily",                     # cron: 0 0 * * *
     start_date=pendulum.datetime(2026, 1, 1, tz="Asia/Jakarta"),
     catchup=False,                         # don't run all the missed days since start_date
+    max_active_runs=1,                      # runs share the same DuckDB file
     default_args=default_args,
     tags=["lab12", "retail"],
 )
@@ -96,8 +99,25 @@ def retail_pipeline():
         finally:
             con.close()
 
+    @task
+    def export_monthly_revenue() -> None:
+        import duckdb
+
+        destination = LAB_HOME / "data" / "export" / "monthly_revenue.csv"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent) as temporary_dir:
+            temporary_csv = Path(temporary_dir) / destination.name
+            with duckdb.connect(str(DB_PATH), read_only=True) as con:
+                con.sql("""
+                    SELECT ym, category, product_name, units_sold, revenue
+                    FROM dw.mart_monthly_revenue
+                    ORDER BY ym, category, product_name
+                """).write_csv(str(temporary_csv), header=True)
+            temporary_csv.replace(destination)
+        print(f"Exported monthly revenue to {destination}")
+
     loaded = extract_load(check_source_files())
-    loaded >> dbt_run >> dbt_test >> report()
+    loaded >> dbt_run >> dbt_test >> report() >> export_monthly_revenue()
 
 
 retail_pipeline()

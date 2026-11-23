@@ -6,3 +6,6 @@ logs/
 __pycache__/
 *.duckdb.wal
 dbt/.user.yml
+data/export/
+data/raw/sales_2024_07.csv
+data/raw/sales_2024_08_orphan.csv
